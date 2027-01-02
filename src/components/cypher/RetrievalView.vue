@@ -12,6 +12,13 @@ import {
 } from "../../cypher/workbench";
 import { identifier as q, type Execute } from "../../graph/graph";
 import { evidence, type Tools, type Search } from "../../services/tools";
+import {
+  joinRankings,
+  rankingMetric,
+  searchLiteral,
+  type RankedSource,
+} from "../../cypher/ranking";
+import RankComparison from "./RankComparison.vue";
 const props = defineProps<{
   execute: Execute;
   book: Workbench;
@@ -21,7 +28,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   apply: [draft: Draft, run: boolean];
-  restore: [run: Run];
+  restore: [run: Run, row?: number];
   trace: [row: number];
 }>();
 const label = ref(""),
@@ -38,10 +45,24 @@ const results = ref<Search>(),
   error = ref(""),
   busy = ref(false);
 const source = computed(() => evidence(props.store.rows));
+const ranked = shallowRef<RankedSource[]>([]);
+const submitted = ref({
+  metric: metric.value,
+  vector: false,
+  hybrid: false,
+  text: false,
+});
 const controller = new AbortController();
 onBeforeUnmount(() => controller.abort());
 async function compare() {
-  if (!props.tools?.retrieve) return;
+  if (!props.tools?.retrieve || busy.value) return;
+  comparison.value = [];
+  submitted.value = {
+    metric: metric.value,
+    vector: !!embedding.value,
+    hybrid: !!start.value,
+    text: !!text.value,
+  };
   error.value = "";
   busy.value = true;
   results.value = undefined;
@@ -98,11 +119,13 @@ function draft(hybrid: boolean): Draft {
   }
   if (hybrid && text.value) {
     if (!field.value) throw Error("Enter a full-text property");
-    parameters.push({ key: "text", type: "String", text: text.value });
-    where.push("text_match(n." + q(field.value) + ", $text)");
+    where.push(
+      "text_match(n." + q(field.value) + ", " + searchLiteral(text.value) + ")",
+    );
   }
   if (where.length) query += " WHERE " + where.join(" AND ");
   query += " RETURN " + (path ? "p, a, " : "") + "n";
+  if (hybrid && text.value) query += ", text_score() AS bm25";
   if (embedding.value) {
     if (!property.value) throw Error("Choose a vector property");
     vector(embedding.value);
@@ -111,21 +134,9 @@ function draft(hybrid: boolean): Draft {
       type: "Vector",
       text: embedding.value,
     });
-    const functions: Partial<Record<DistanceMetric, string>> = {
-      [DistanceMetric.COSINE]: "vector_similarity",
-      [DistanceMetric.L2]: "vector_distance",
-      [DistanceMetric.DOT]: "vector_dot",
-      [DistanceMetric.L1]: "vector_manhattan",
-    };
-    const score =
-      functions[metric.value] + "(n." + q(property.value) + ", $embedding)";
-    query +=
-      "," +
-      score +
-      " AS score ORDER BY score " +
-      ([DistanceMetric.COSINE, DistanceMetric.DOT].includes(metric.value)
-        ? "DESC"
-        : "ASC");
+    const { cypher, order } = rankingMetric(metric.value);
+    const score = cypher + "(n." + q(property.value) + ", $embedding)";
+    query += "," + score + " AS score ORDER BY score " + order;
   }
   return {
     name: hybrid ? "Hybrid" : "Vector",
@@ -141,9 +152,9 @@ function prepare(hybrid: boolean) {
   }
 }
 const comparison = shallowRef<Run[]>([]);
-const ranked = computed(() =>
-  comparison.value.map((run) => evidence(run.rows)),
-);
+function traceSource(side: "vector" | "hybrid", index: number) {
+  emit("restore", comparison.value[side === "vector" ? 0 : 1]!, index);
+}
 async function compareCypher() {
   busy.value = true;
   error.value = "";
@@ -151,6 +162,12 @@ async function compareCypher() {
   comparison.value = [];
   try {
     const drafts = [draft(false), draft(true)];
+    submitted.value = {
+      metric: metric.value,
+      vector: true,
+      hybrid: true,
+      text: false,
+    };
     const completed: Run[] = [];
     for (const d of drafts) {
       const at = Date.now();
@@ -170,6 +187,7 @@ async function compareCypher() {
       completed.push(run);
       props.book.remember(run);
     }
+    ranked.value = joinRankings(completed[0]!.rows, completed[1]!.rows);
     comparison.value = completed;
   } catch (e) {
     error.value = String(e);
@@ -239,6 +257,9 @@ function open(id: string) {
       placeholder="Search text"
     />
   </div>
+  <p v-if="text">
+    Cypher includes the search text in the statement and query history.
+  </p>
   <div class="cn-lab-row">
     <input v-model="start" placeholder="Start node ID" /><select
       v-model="edge"
@@ -263,36 +284,17 @@ function open(id: string) {
       Compare Cypher results
     </button>
   </div>
-  <div class="cn-grid" v-if="comparison.length">
-    <table>
-      <thead>
-        <tr>
-          <th v-for="r in comparison" :key="r.name">
-            {{ r.name }} · {{ r.rows.length }}
-            {{ r.rows.length === 1 ? "row" : "rows" }} · {{ r.ms }} ms
-            <button @click="emit('restore', r)">Open {{ r.name }}</button>
-            <details>
-              <summary>Statement</summary>
-              <code>{{ r.query }}</code>
-            </details>
-          </th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr v-for="i in Math.max(...ranked.map((rs) => rs.length))" :key="i">
-          <td v-for="(rs, k) in ranked" :key="k">
-            <template v-if="rs[i - 1]"
-              ><b>#{{ i }} {{ rs[i - 1]!.source }}</b>
-              <div v-for="[field, value] in rs[i - 1]!.scores" :key="field">
-                {{ field }} · {{ value }}
-              </div>
-              <div v-for="path in rs[i - 1]!.paths" :key="path">{{ path }}</div>
-            </template>
-          </td>
-        </tr>
-      </tbody>
-    </table>
-  </div>
+  <template v-if="comparison.length">
+    <div v-for="r in comparison" :key="r.name" class="cn-lab-row">
+      <button @click="emit('restore', r)">Open {{ r.name }}</button>
+      {{ r.rows.length }} rows · {{ r.ms }} ms
+      <details>
+        <summary>Statement</summary>
+        <code>{{ r.query }}</code>
+      </details>
+    </div>
+    <RankComparison :hits="ranked" v-bind="submitted" @trace="traceSource" />
+  </template>
   <h3 v-if="tools?.retrieve">Compare server rankings</h3>
   <p v-if="tools?.retrieve">
     Vector searches the label. Hybrid searches from the start node. Text
@@ -306,36 +308,7 @@ function open(id: string) {
   <p v-if="error" role="alert">{{ error }}</p>
   <template v-if="results">
     <p v-for="h in results.health" :key="h">{{ h }}</p>
-    <div class="cn-grid">
-      <table>
-        <thead>
-          <tr>
-            <th>Source</th>
-            <th>Vector</th>
-            <th>Hybrid</th>
-            <th>Text</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="h in results.hits" :key="h.id">
-            <td>
-              <button @click="open(h.id)">#{{ h.id }}</button>
-            </td>
-            <td v-for="k in ['vector', 'hybrid', 'text'] as const" :key="k">
-              <template v-if="h[`${k}Rank`]"
-                >#{{ h[`${k}Rank`] }} · {{ k === "text" ? h.score : h[k]
-                }}<meter
-                  min="0"
-                  :max="limit"
-                  :value="limit + 1 - h[`${k}Rank`]!"
-                /><small v-if="k === 'text'">{{ h.snippet }}</small></template
-              >
-            </td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-    <p v-if="!results.hits.length">No matches</p>
+    <RankComparison :hits="results.hits" v-bind="submitted" @open="open" />
   </template>
   <h3 v-if="source.length">Current result · {{ source.length }} rows</h3>
   <article v-for="r in source" :key="r.rank">

@@ -82,6 +82,7 @@ defineExpose({ format });
 const root = ref<HTMLElement>();
 let view: EditorView;
 function run() {
+  closeCompletion(view);
   emit("run");
   return true;
 }

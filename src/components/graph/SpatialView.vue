@@ -167,7 +167,10 @@ function open(g: Group) {
     emit("choose", g.id);
     return;
   }
-  frameNodes(g.members.map((p) => positions.get(p.id)!));
+  zoomTo(g.members.map((p) => p.id));
+}
+function zoomTo(ids: string[]) {
+  frameNodes(ids.map((id) => positions.get(id)!));
 }
 function layout() {
   if (!renderer) return;
@@ -515,7 +518,12 @@ async function snapshot(format: "png" | "svg") {
     URL.revokeObjectURL(url);
   }
 }
-defineExpose({ zoom, fit, layout, invalidate, snapshot });
+function clusters() {
+  return marks.value
+    .filter((g) => g.members.length > 1)
+    .map((g) => g.members.map((p) => p.id));
+}
+defineExpose({ zoom, fit, layout, invalidate, snapshot, clusters, zoomTo });
 </script>
 <template>
   <div ref="root" class="space" aria-label="3D graph">

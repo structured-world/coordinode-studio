@@ -44,11 +44,7 @@ function inspect(id: string) {
 }
 </script>
 <template>
-  <PlanView
-    v-if="store.view === 'plan' && store.plan"
-    :plan="store.plan"
-    :rows="store.rows.length"
-  />
+  <PlanView v-if="store.view === 'plan' && store.plan" :plan="store.plan" />
   <div v-if="store.view === 'facts'" class="cn-table facts">
     <input
       type="search"

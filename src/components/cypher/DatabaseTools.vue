@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, onBeforeUnmount } from "vue";
 import type { Execute } from "../../graph/graph";
+import RecordTable from "./RecordTable.vue";
 import type { Schema } from "../../cypher/schema";
 import type { Draft } from "../../cypher/workbench";
 import type { Tools, RecordView, Inspection } from "../../services/tools";
@@ -21,6 +22,8 @@ const reports: Record<string, string> = {
   Relationships:
     "MATCH ()-[r]->() RETURN type(r) AS type, count(*) AS edges ORDER BY edges DESC",
   Sessions: "SHOW SESSIONS",
+  "Change streams": "SHOW CHANGE STREAMS",
+  Triggers: "SHOW TRIGGERS",
   Transactions: "SHOW TRANSACTIONS",
   Namespaces: "SHOW NAMESPACES",
   "Query stats": "CALL db.advisor.queryStats()",
@@ -36,9 +39,17 @@ const title = ref(""),
   error = ref(""),
   pending = ref(false);
 const rows = ref<RecordView[]>([]);
-const columns = computed(() => [
-  ...new Set(rows.value.flatMap((r) => Object.keys(r))),
-]);
+const filter = ref("");
+const attached = ref("");
+function transactions(session: string) {
+  report("Transactions");
+  attached.value = session;
+}
+const filtered = computed(() =>
+  attached.value
+    ? rows.value.filter((row) => row.session === attached.value)
+    : rows.value,
+);
 let controller: AbortController | undefined;
 async function show(
   name: string,
@@ -48,6 +59,8 @@ async function show(
   const { signal } = (controller = new AbortController());
   error.value = "";
   rows.value = [];
+  filter.value = "";
+  attached.value = "";
   title.value = name;
   pending.value = true;
   try {
@@ -82,6 +95,11 @@ const commands = [
   "Vector index",
   "Text index",
   "Drop index",
+  "Drop vector index",
+  "Drop text index",
+  "Schema mode",
+  "Create namespace",
+  "Drop namespace",
   "Create constraint",
   "Drop constraint",
   "Node type",
@@ -99,6 +117,16 @@ const membership = computed(() =>
   ["Assign role", "Unassign role"].includes(action.value),
 );
 const privilege = computed(() => action.value.endsWith("privilege"));
+const mode = ref("VALIDATED");
+const dimensions = ref("");
+const language = ref("");
+const singleName = computed(
+  () =>
+    action.value.startsWith("Drop") ||
+    action.value.endsWith("type") ||
+    action.value.endsWith("namespace") ||
+    action.value === "Schema mode",
+);
 const statement = computed(() => {
   // CoordiNode DDL preserves backticks as part of the stored name.
   const n = name.value,
@@ -108,7 +136,7 @@ const statement = computed(() => {
     ? [n, l, scope.value]
     : action.value.endsWith("role")
       ? [n, l]
-      : action.value.startsWith("Drop") || action.value.endsWith("type")
+      : singleName.value
         ? [n]
         : [n, l, f];
   if (!required.every((value) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(value)))
@@ -136,6 +164,47 @@ const statement = computed(() => {
     );
   }
   switch (action.value) {
+    case "Schema mode":
+      return "ALTER LABEL " + n + " SET SCHEMA " + mode.value;
+    case "Create namespace":
+      return "CREATE NAMESPACE " + n;
+    case "Drop namespace":
+      return "DROP NAMESPACE " + n;
+    case "Drop vector index":
+      return "DROP VECTOR INDEX " + n;
+    case "Drop text index":
+      return "DROP TEXT INDEX " + n;
+    case "Vector index": {
+      if (dimensions.value && !/^[1-9]\d*$/.test(dimensions.value)) return "";
+      const size = dimensions.value ? ", dimensions: " + dimensions.value : "";
+      return (
+        "CREATE VECTOR INDEX " +
+        n +
+        " ON :" +
+        l +
+        "(" +
+        f +
+        ') OPTIONS {metric: "' +
+        metric.value +
+        '"' +
+        size +
+        "}"
+      );
+    }
+    case "Text index": {
+      if (language.value && !/^[a-zA-Z][a-zA-Z0-9_-]*$/.test(language.value))
+        return "";
+      return (
+        "CREATE TEXT INDEX " +
+        n +
+        " ON :" +
+        l +
+        "(" +
+        f +
+        ")" +
+        (language.value ? ' LANGUAGE "' + language.value + '"' : "")
+      );
+    }
     case "Drop index":
       return "DROP INDEX " + n;
     case "Drop constraint":
@@ -182,24 +251,7 @@ const statement = computed(() => {
         condition.value
       );
     default:
-      return (
-        "CREATE " +
-        (action.value === "Vector index"
-          ? "VECTOR "
-          : action.value === "Text index"
-            ? "TEXT "
-            : "") +
-        "INDEX " +
-        n +
-        " ON :" +
-        l +
-        "(" +
-        f +
-        ")" +
-        (action.value === "Vector index"
-          ? ' OPTIONS {metric: "' + metric.value + '"}'
-          : "")
-      );
+      return "CREATE INDEX " + n + " ON :" + l + "(" + f + ")";
   }
 });
 function prepare(query: string) {
@@ -213,6 +265,8 @@ const monitoring = [
   "Storage",
   "Relationships",
   "Sessions",
+  "Change streams",
+  "Triggers",
   "Transactions",
   "Namespaces",
   "Query stats",
@@ -403,9 +457,16 @@ async function resolve(exclude: boolean) {
               placeholder="Issuer"
           /></template>
         </template>
-        <template
-          v-else-if="!action.startsWith('Drop') && !action.endsWith('type')"
+        <select
+          v-else-if="action === 'Schema mode'"
+          aria-label="Schema mode"
+          v-model="mode"
         >
+          <option>STRICT</option>
+          <option>VALIDATED</option>
+          <option>FLEXIBLE</option>
+        </select>
+        <template v-else-if="!singleName">
           <input
             v-model.trim="label"
             list="catalog-labels"
@@ -421,7 +482,24 @@ async function resolve(exclude: boolean) {
             placeholder="Property"
             aria-label="Target property"
           />
-          <select v-if="action === 'Vector index'" v-model="metric">
+          <input
+            v-if="action === 'Text index'"
+            v-model.trim="language"
+            aria-label="Text language"
+            placeholder="Language (optional)"
+          />
+          <input
+            v-if="action === 'Vector index'"
+            v-model.trim="dimensions"
+            aria-label="Vector dimensions"
+            placeholder="Dimensions (optional)"
+            inputmode="numeric"
+          />
+          <select
+            v-if="action === 'Vector index'"
+            aria-label="Index metric"
+            v-model="metric"
+          >
             <option>cosine</option>
             <option>l2</option>
             <option>dot</option>
@@ -490,26 +568,30 @@ async function resolve(exclude: boolean) {
   >
   <p v-if="error" role="alert">{{ error }}</p>
   <h3 v-if="title">{{ title }}</h3>
+  <p v-if="title === 'Indexes'">
+    Definition state is separate from index serving health.
+  </p>
+  <p v-if="title === 'Sessions'">
+    Select a session to see transactions attached on this member.
+  </p>
+  <p v-if="attached">
+    Session {{ attached }}
+    <button @click="attached = ''">All transactions</button>
+  </p>
   <p v-if="pending">Loading…</p>
   <p v-else-if="title && !error && !rows.length">No records returned.</p>
   <div v-else-if="title === 'Topology'" class="topology">
     <div v-for="(r, i) in rows" :key="i">
-      <b>{{ r.source }}</b
-      ><span>{{ r.relation }} · {{ r.links }} →</span><b>{{ r.target }}</b>
+      <b>{{ r.source }}</b><span>{{ r.relation }} · {{ r.links }} →</span
+      ><b>{{ r.target }}</b>
     </div>
   </div>
-  <div class="cn-grid" v-else-if="rows.length">
-    <table>
-      <thead>
-        <tr>
-          <th v-for="c in columns" :key="c">{{ c }}</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr v-for="(row, i) in rows" :key="i">
-          <td v-for="c in columns" :key="c">{{ row[c] }}</td>
-        </tr>
-      </tbody>
-    </table>
-  </div>
+  <RecordTable
+    v-else-if="rows.length"
+    :title="title"
+    :rows="filtered"
+    v-model:filter="filter"
+    @transactions="transactions"
+    @target="target = $event"
+  />
 </template>

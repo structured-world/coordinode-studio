@@ -1,6 +1,12 @@
 import { PropertyValue } from "../protos/coordinode/v1/common/types";
 import type { Scalar, Field } from "../graph/properties";
 export function display(cell: PropertyValue): string {
+  const value = displayValue(cell);
+  return typeof value === "string" ? value : JSON.stringify(value);
+}
+
+// Encode a whole collection once so nested maps and lists keep their shape.
+function displayValue(cell: PropertyValue): unknown {
   const v = cell.value;
   switch (v.oneofKind) {
     case undefined:
@@ -16,13 +22,11 @@ export function display(cell: PropertyValue): string {
     case "timestampValue":
       return String(v.timestampValue.unixMicros);
     case "mapValue":
-      return JSON.stringify(
-        Object.fromEntries(
-          Object.entries(v.mapValue.entries).map(([k, x]) => [k, display(x)]),
-        ),
+      return Object.fromEntries(
+        Object.entries(v.mapValue.entries).map(([k, x]) => [k, displayValue(x)]),
       );
     case "listValue":
-      return JSON.stringify(v.listValue.values.map(display));
+      return v.listValue.values.map(displayValue);
     default:
       return JSON.stringify(
         Object.values(PropertyValue.toJson(cell) as object)[0],

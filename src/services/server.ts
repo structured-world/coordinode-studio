@@ -332,12 +332,18 @@ export function server(
         })),
       };
     },
-    async explain(query, signal, parameters = {}) {
+    async explain(query, signal, parameters = {}, onPlan) {
       const { plan } = await client.explainCypher(
         { query, parameters },
         options(signal),
       ).response;
-      if (!plan?.details.explain) throw Error("No execution plan returned");
+      if (
+        !plan ||
+        (!plan.details.explain && !plan.operator && !plan.children.length)
+      )
+        throw Error("No execution plan returned");
+      onPlan?.(plan);
+      if (!plan.details.explain) return JSON.stringify(plan, null, 2);
       return [plan.details.explain, plan.details.suggestions]
         .filter(Boolean)
         .join("\n\n");

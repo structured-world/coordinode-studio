@@ -27,9 +27,8 @@ export type Run = Draft & {
   at: number;
   committed: boolean;
   stats: Record<string, string>;
-  plan?:
-    | { text: string; profile: boolean; executionMs?: number | undefined }
-    | undefined;
+  plan?: import("./plan").Plan | undefined;
+  next?: string | undefined;
 };
 export function readDraft(input: unknown): Draft {
   if (!input || typeof input !== "object") throw Error("Expected a query");

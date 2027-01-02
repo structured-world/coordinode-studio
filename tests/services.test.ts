@@ -6,6 +6,7 @@ import type { PropertyValue } from "../src/protos/coordinode/v1/common/types.js"
 import {
   ExecuteCypherRequest,
   ExecuteCypherResponse,
+  ExplainCypherResponse,
 } from "../src/protos/coordinode/v1/query/cypher.js";
 import {
   VectorSearchResponse,
@@ -61,6 +62,39 @@ function reply(message: Uint8Array) {
   );
 }
 
+// A structured plan is valid without a text rendering. Preserve nested estimates.
+test("decode the operator tree without executing the query", async (t) => {
+  const response = ExplainCypherResponse.create({
+    plan: {
+      operator: "Limit",
+      estimatedRows: 2,
+      details: { cost: "8", estimated_time_ms: "0.5" },
+      children: [
+        {
+          operator: "IndexScan",
+          estimatedRows: 17,
+          details: { index: "by_name" },
+        },
+      ],
+    },
+  });
+  const request = t.mock.method(globalThis, "fetch", async () =>
+    reply(ExplainCypherResponse.toBinary(response)),
+  );
+  let tree;
+  const text = await server(endpoint, "west").explain(
+    "MATCH (n) RETURN n LIMIT 2",
+    signal,
+    {},
+    (p) => {
+      tree = p;
+    },
+  );
+  assert.equal(request.mock.callCount(), 1);
+  assert.match(text, /by_name/);
+  assert.deepEqual(tree, response.plan);
+});
+
 // Compare the typed wire values, even when the displayed text collides.
 test("compare nested results and duplicates after binary gRPC-Web decoding", async (t) => {
   const int: PropertyValue = { value: { oneofKind: "intValue", intValue: 1n } };
@@ -106,6 +140,9 @@ test("compare nested results and duplicates after binary gRPC-Web decoding", asy
   const client = server(endpoint, "west");
   const { rows: before } = await client.execute("RETURN $cell", signal);
   const { rows: after } = await client.execute("RETURN $cell", signal);
+  // Nested containers must survive one parse, even when a leaf looks like JSON.
+  assert.deepEqual(JSON.parse(before[1]!.fields.cell!), { a: ["1"], b: "1" });
+  assert.deepEqual(JSON.parse(before[6]!.fields.cell!), [{ a: ["1"], b: "1" }]);
   assert.equal(before[0]!.fields.cell, '["1"]');
   assert.equal(before[0]!.fields.cell, after[0]!.fields.cell);
   assert.equal(before[3]!.fields.cell, after[2]!.fields.cell);

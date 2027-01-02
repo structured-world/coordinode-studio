@@ -25,6 +25,9 @@ export type Explain = (
   query: string,
   signal: AbortSignal,
   parameters?: Bindings,
+  onPlan?: (
+    plan: import("../protos/coordinode/v1/query/cypher").QueryPlan,
+  ) => void,
 ) => Promise<string>;
 export type Execute = (
   query: string,

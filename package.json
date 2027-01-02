@@ -55,6 +55,11 @@
     "vue": "^3.5.48",
     "vue-router": "^5.7.7"
   },
+  "overrides": {
+    "@quasar/app-vite": {
+      "html-minifier-terser": "^8.0.0"
+    }
+  },
   "devDependencies": {
     "@playwright/test": "^1.66.1",
     "@protobuf-ts/plugin": "^2.11.1",

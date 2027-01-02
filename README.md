@@ -45,6 +45,14 @@ for their properties. A scalar result opens the table.
   the tab name to rename it. Use **Parameters** to bind a string, int64,
   float, boolean, timestamp in microseconds or a vector such as `[0.2,0.8]`.
   Running a statement with missing values opens the form first.
+  **Saved parameter sets** stores typed values on this device for reuse across
+  statements in the same workspace. Loading checks the required names and
+  copies only matching parameters into the form. Review them before running.
+- **Plan options** prepares EXPLAIN or PROFILE. Inspect the operator tree,
+  index access, planner suggestions and possible cost drivers. PROFILE runs
+  the statement once, including any writes. The chart compares estimated
+  output and duration to the returned row count and engine time when supplied.
+  Operator warnings are inspection hints. Actual timing is query-wide.
 - **Format** (Shift+Alt+F), diagnostics and completion (Ctrl+Space) use the
   [CoordiNode Cypher parser](https://github.com/structured-world/coordinode-cypher)
   in a lazy WebAssembly worker. Type a dot after a variable for properties
@@ -56,12 +64,16 @@ for their properties. A scalar result opens the table.
   JSON for sharing. Both exported files and local storage contain literal
   values in clear text. Keep credentials and sensitive data out of them.
 - **Results** compares two snapshots as typed rows, accounting for duplicates.
-  Open one in a new tab without running it again. The history is in memory,
+  Filter added and removed rows by value or change. Open a snapshot in a
+  new tab without running it again. The history is in memory,
   up to 20 runs with a 2,500-row budget for earlier runs. **Raw** shows the
   browser's projected rows and statement statistics.
 - **Find** searches the database by ID or exact property value, displays
   value frequencies and pages through nodes in ascending ID order, 50 at
-  a time. Each page is a new read. Local phrases such as `Count Project`,
+  a time. **Next 50** replaces the result. **Append 50** keeps the loaded
+  graph and adds the next page. Each page is a new read. The combined result
+  is not a single database snapshot. Elapsed time accumulates and statement
+  statistics refer to the last page. Local phrases such as `Count Project`,
   `Find Project where name is Atlas` and `Show Person connected to Project`
   create editable queries from schema names.
 
@@ -71,21 +83,32 @@ for their properties. A scalar result opens the table.
   baseline, flags contradictory scalar types in the current result and
   draws the 200 most frequent directed label combinations. Computing
   these counts can scan the graph.
-- **Manage** prepares index, constraint, type and role statements for
-  review. Press **Run** to submit one. The inspector reads the embedded
+- **Manage** prepares index, constraint, type, schema mode, namespace and
+  role statements for review. Choose the vector metric and dimensions or
+  the text index language. Press **Run** to submit a statement. Filter
+  definitions by family or state. The inspector reads the embedded
   catalog. The server lists constraints, builds, checks and copies and
   supports checking, rebuilding and cancelling index jobs. An index's
   definition state alone does not establish serving readiness.
 - **Monitor** reads storage counts, relationship totals, sessions,
-  transactions and query advice. The embedded host reports approximate disk
+  transactions, change streams, triggers and query advice. Select a session
+  to inspect its attached transactions on the same member. The second read
+  may reflect changes since the session listing. The embedded host reports approximate disk
   usage and sampled fan-out. The server adapter also requests cluster and
   health status. Results depend on the services and permissions available.
 - **Retrieval** compares a vector query and a graph or text filtered query.
   Open either result and highlight a source row to see its nodes and paths.
+  Cypher text filtering requires a text index. The planner requires a literal
+  for `text_match`, so the escaped search text appears in query history.
+  The hybrid column shows BM25 separately from the vector score. Filtering
+  preserves vector ordering.
   Server rankings use independent vector, hybrid and text calls. A hybrid
   search traverses from a start node. The server returns a separate text
-  score. Rank bars show position, and index health appears when provided.
-  The viewer cannot infer internal HNSW candidates or rank fusion weights.
+  score. Compare overlapping and unique nodes by ID. Rank changes use the
+  first matching row. Each returned path stays available through **Trace**.
+  Longer bars mean closer matches within the observed vector score range.
+  Text scores use their own scale. The viewer shows reported index health
+  and cannot infer internal HNSW candidates or rank fusion weights.
 
 ## Explore the data
 
@@ -100,7 +123,10 @@ for their properties. A scalar result opens the table.
   reveals the underlying records without a write.
 - **Graph** uses Cytoscape.js in 2D and Three.js with a 3D force layout in
   WebGL 2. Drag the background to rotate in 3D. Zoom out to combine nearby
-  nodes into counted circles or spheres. The grouping distance is measured
+  nodes into counted circles or spheres. With at least two groups, choose
+  **Compare clusters** for label distributions and visible internal, incoming
+  and outgoing links. Zoom to either group. These groups describe proximity
+  on screen at the current zoom. The grouping distance is measured
   in screen pixels and changes with the camera. The ring shows the mix of
   colors. Zoom in or select a group to inspect its members. Selected and
   pinned nodes stay separate. Grouping never changes database records.
@@ -380,7 +406,12 @@ Use `npm run clean` to remove generated clients, builds and test output.
 
 Run `npm run e2e:workbench` with `BROWSER_TEST_EMBEDDED` pointing to a
 disposable writable panel to test paging, schema direction, DDL, snapshots
-and source tracing. For a CPU-only grouping benchmark run
+and source tracing. For a disposable disk-backed panel with text indexing,
+use the same environment variable and run
+`npx playwright test tests/fulltext.spec.ts --workers=1` to exercise index
+creation, quoting and vector ranking with a text filter.
+
+For a CPU-only grouping benchmark run
 `node --import tsx scripts/benchmark-scene.mjs 100000 4`. The arguments
 select node count and outgoing edges per node.
 

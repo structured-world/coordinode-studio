@@ -21,6 +21,8 @@ import {
 } from "../../cypher/workbench";
 import DatabaseTools from "./DatabaseTools.vue";
 import RetrievalView from "./RetrievalView.vue";
+import ParameterSets from "./ParameterSets.vue";
+import ResultDiff from "./ResultDiff.vue";
 const props = defineProps<{
   book: Workbench;
   store: Workbench["selected"]["value"]["store"];
@@ -170,8 +172,8 @@ function find(distribution = false) {
     apply({ name: "Search", parameters, query }, true);
   });
 }
-function restore(run: Run) {
-  book.restore(run);
+function restore(run: Run, row?: number) {
+  book.restore(run, row);
   close();
 }
 function trace(i: number) {
@@ -248,18 +250,13 @@ function save() {
               :placeholder="p.type === 'Vector' ? '[0.2, 0.8]' : p.type"
             />
           </div>
+          <ParameterSets
+            v-if="workspace"
+            :workspace="workspace"
+            :query="store.query"
+            v-model="params"
+          />
           <div class="cn-lab-row">
-            <button
-              @click="
-                attempt(() => {
-                  bind(params, store.query);
-                  store.parameters = params;
-                  page = 'Library';
-                })
-              "
-            >
-              Save as set
-            </button>
             <button
               @click="
                 attempt(() => {
@@ -364,15 +361,8 @@ function save() {
                 }}
                 removed · {{ diff.unchanged }} unchanged
               </summary>
-              <pre>{{
-                JSON.stringify(
-                  { added: diff.added, removed: diff.removed },
-                  null,
-                  2,
-                )
-              }}</pre>
-            </details></template
-          >
+              <ResultDiff :diff="diff" /></details
+          ></template>
           <div class="cn-lab-row" v-if="runs.length">
             <input
               type="search"

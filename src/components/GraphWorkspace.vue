@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { QBtn, QIcon, QSpinner, exportFile } from "quasar";
 import StyleBar from "./graph/StyleBar.vue";
+import GraphToolbar from "./graph/GraphToolbar.vue";
+import GraphSelection from "./graph/GraphSelection.vue";
+import ClusterComparison from "./graph/ClusterComparison.vue";
 import { csv } from "../utils/csv";
 import {
   groups,
@@ -25,7 +28,7 @@ import { useResultTable } from "../composables/useResultTable";
 import type { useLiveSchema } from "../composables/useLiveSchema";
 import { withObserved } from "../cypher/schema";
 import type { Workbench } from "../composables/useWorkbench";
-import { risk, names, nextPage } from "../cypher/workbench";
+import { risk, names } from "../cypher/workbench";
 import QueryTools from "./cypher/QueryTools.vue";
 import type { Tools } from "../services/tools";
 import {
@@ -60,6 +63,27 @@ const spatial = ref<InstanceType<typeof SpatialView>>();
 const dimension = ref<"2D" | "3D">("2D");
 const radius = ref(42);
 const clustered = ref(0);
+const comparison = ref<string[][]>([]);
+function compareClusters() {
+  const groups =
+    dimension.value === "3D"
+      ? spatial.value?.clusters()
+      : cy.nodes(".aggregate").map((n) => n.data("members") as string[]);
+  if (groups && groups.length > 1)
+    comparison.value = groups.sort((a, b) => b.length - a.length);
+}
+function zoomGroup(ids: string[]) {
+  comparison.value = [];
+  if (dimension.value === "3D") {
+    spatial.value?.zoomTo(ids);
+    return;
+  }
+  const members = new Set(ids);
+  const group = cy.nodes().filter((n) => members.has(n.id()));
+  unpack(cy);
+  cy.fit(group, 70);
+  regroup();
+}
 const builder = ref(false);
 const patternForm = ref<Pattern>({
   mode: "links",
@@ -135,6 +159,7 @@ async function submit() {
       stats: store.stats,
       committed: store.committed,
       plan: store.plan,
+      next: store.lastRequest?.next,
       at: Date.now(),
     });
 }
@@ -181,19 +206,21 @@ function saved(row: Row) {
   editing.value = false;
 }
 const store = props.tab.store;
-const page = computed(() => {
-  const request = store.lastRequest;
-  if (!request || store.query !== request.query) return;
-  const next = nextPage(request.query, store.rows);
-  if (!next) return;
-  for (const key of names(request.query)) {
-    const original = request.parameters.find((p) => p.key === key);
-    const current = store.parameters.find((p) => p.key === key);
-    if (!original || original.type !== current?.type || original.text !== current.text)
-      return;
-  }
-  return next;
-});
+const page = computed(() => store.page);
+async function append() {
+  const submitted = await store.append(props.execute);
+  if (submitted && store.ms !== undefined)
+    props.book.remember({
+      ...submitted,
+      name: props.tab.name.value,
+      rows: store.rows,
+      ms: store.ms,
+      stats: store.stats,
+      committed: false,
+      at: Date.now(),
+      next: store.lastRequest?.next,
+    });
+}
 async function more() {
   if (!page.value || store.busy) return;
   store.query = page.value;
@@ -709,13 +736,8 @@ onMounted(() => {
     }
     if (e.target.hasClass("aggregate")) {
       const members = e.target.data("members") as string[] | undefined;
-      if (members) {
-        const ids = new Set(members);
-        const group = cy.nodes().filter((n) => ids.has(n.id()));
-        unpack(cy);
-        cy.fit(group, 70);
-        regroup();
-      } else zoom(1.8);
+      if (members) zoomGroup(members);
+      else zoom(1.8);
       return;
     }
     choose(e.target.id());
@@ -738,6 +760,7 @@ watch(dimension, async () => {
   }
 });
 watch(items, async () => {
+  comparison.value = [];
   await nextTick();
   if (store.view === "graph") draw();
 });
@@ -871,12 +894,16 @@ onBeforeUnmount(() => {
         {{ tab }}
       </button>
       <span>{{ graphCounts }}</span>
+      <button v-if="page" :disabled="store.busy" @click="more">
+        Next 50 →
+      </button>
       <button
         v-if="page"
         :disabled="store.busy"
-        @click="more"
+        @click="append"
+        title="Keep the current graph and load the next page"
       >
-        Next 50 →
+        Append 50
       </button>
       <span class="group-info" v-if="clustered && store.view === 'graph'"
         >{{ clustered }} {{ clustered === 1 ? "cluster" : "clusters" }}</span
@@ -930,6 +957,15 @@ onBeforeUnmount(() => {
         JSON.stringify({ stats: store.stats, rows: store.rows }, null, 2)
       }}</pre>
       <div v-show="store.view === 'graph'" class="cn-stage">
+        <ClusterComparison
+          v-if="comparison.length"
+          :groups="comparison"
+          :registry="registry"
+          :visible="visibleItems"
+          :color="(item) => styles.get(typeKey(item))!.color"
+          @close="comparison = []"
+          @zoom="zoomGroup"
+        />
         <div class="view-controls" v-if="items.length">
           <div class="seg">
             <button
@@ -952,6 +988,9 @@ onBeforeUnmount(() => {
             <option :value="68">Wide · 68 px</option>
             <option :value="100">Wide · 100 px</option>
           </select>
+          <button v-if="clustered > 1" @click="compareClusters">
+            Compare clusters
+          </button>
           <select v-model="colorField" aria-label="Color by">
             <option value="">Color by label</option>
             <option v-for="field in nodeFields" :key="field" :value="field">
@@ -1102,44 +1141,14 @@ onBeforeUnmount(() => {
             />
           </template>
         </div>
-        <div class="cn-tools">
-          <select
-            v-if="dimension === '2D'"
-            aria-label="Graph layout"
-            v-model="layoutName"
-            @change="layout"
-          >
-            <option value="auto">Auto layout</option>
-            <option value="cose">Force</option>
-            <option value="breadthfirst">Hierarchy</option>
-            <option value="circle">Circle</option>
-            <option value="grid">Grid</option>
-          </select>
-          <q-btn
-            v-for="tool in [
-              { icon: 'add', label: 'Zoom in', action: () => zoom(1.3) },
-              {
-                icon: 'remove',
-                label: 'Zoom out',
-                action: () => zoom(1 / 1.3),
-              },
-              { icon: 'fit_screen', label: 'Fit graph', action: fit },
-              { icon: 'device_hub', label: 'Rearrange', action: layout },
-              {
-                icon: focusGraph ? 'fullscreen_exit' : 'fullscreen',
-                label: focusGraph ? 'Show panels' : 'Focus graph',
-                action: () => (focusGraph = !focusGraph),
-              },
-            ]"
-            :key="tool.icon"
-            flat
-            dense
-            :icon="tool.icon"
-            :aria-label="tool.label"
-            :title="tool.label"
-            @click="tool.action()"
-          />
-        </div>
+        <GraphToolbar
+          :dimension="dimension"
+          v-model:layout-name="layoutName"
+          v-model:focus-graph="focusGraph"
+          @zoom="zoom"
+          @fit="fit"
+          @layout="layout"
+        />
       </div>
       <ResultWorkspace
         ref="resultView"
@@ -1254,113 +1263,42 @@ onBeforeUnmount(() => {
               "
             />
           </div>
-          <div v-if="selected.source" class="endpoints">
-            <button
-              v-for="(n, pos) in [selected.source, selected.target!]"
-              :key="pos"
-              @click="
-                clearFilters();
-                choose(n);
-              "
-            >
-              <em>{{ pos === 0 ? "From" : "To" }}</em>
-              {{ vertices.find((v) => v.id === n)?.caption }}
-            </button>
-          </div>
-          <details
-            class="neighbors"
-            v-if="!selected.source && neighborsInView.length"
-            open
+          <GraphSelection
+            :selected="selected"
+            :neighbors-in-view="neighborsInView"
+            :vertices="vertices"
+            :title="title"
+            :item-title="itemTitle"
+            :live="live"
+            :busy="store.busy"
+            v-model:direction="direction"
+            v-model:edge-type="edgeType"
+            v-model:destination="destination"
+            @navigate="
+              clearFilters();
+              choose($event);
+            "
+            @expand="expand"
           >
-            <summary>Connections · {{ neighborsInView.length }}</summary>
-            <button
-              v-for="e in neighborsInView"
-              :key="e.id"
-              @click="
-                clearFilters();
-                choose(e.source === selected.id ? e.target! : e.source!);
-              "
-            >
-              <span
-                >{{ e.source === selected.id ? "→" : "←" }} {{ e.kind }}</span
-              ><em>{{
-                itemTitle(e.source === selected.id ? e.target! : e.source!)
-              }}</em>
-            </button>
-          </details>
-          <dl>
-            <template v-for="(value, key) in selected.props" :key="key"
-              ><dt>{{ key }}</dt>
-              <dd>
-                {{
-                  selected.nodeType?.property === key
-                    ? selected.nodeType.name + " (" + value + ")"
-                    : value
-                }}
-              </dd></template
-            >
-          </dl>
-          <q-btn
-            v-if="editor && !selected.source"
-            class="q-mb-sm q-mr-sm"
-            unelevated
-            color="teal-8"
-            no-caps
-            icon="edit"
-            label="Edit properties"
-            :disable="store.busy"
-            @click="editing = true"
-          />
-          <PropertyEditor
-            v-if="editor && editing && !selected.source"
-            :editor="editor"
-            :id="selected.id"
-            @close="editing = false"
-            @saved="saved"
-          />
-          <div class="traverse" v-if="!selected.source">
-            <small>Traversal</small>
-            <select aria-label="Direction" v-model="direction">
-              <option value="both">Both directions</option>
-              <option value="in">Incoming</option>
-              <option value="out">Outgoing</option>
-            </select>
-            <select aria-label="Relationship type" v-model="edgeType">
-              <option value="">All types</option>
-              <option v-for="rel in live.relationships" :key="rel.name">
-                {{ rel.name }}
-              </option>
-            </select>
             <q-btn
-              outline
+              v-if="editor && !selected.source"
+              class="q-mb-sm q-mr-sm"
+              unelevated
+              color="teal-8"
               no-caps
-              label="Expand neighbors"
-              icon="open_with"
+              icon="edit"
+              label="Edit properties"
               :disable="store.busy"
-              @click="expand(selected.id)"
+              @click="editing = true"
             />
-            <select aria-label="Path destination" v-model="destination">
-              <option value="">Select destination</option>
-              <option
-                v-for="v in vertices.filter((n) => n.id !== selected?.id)"
-                :value="v.id"
-                :key="v.id"
-              >
-                {{ title(v) }} · {{ v.id }}
-              </option>
-            </select>
-            <q-btn
-              flat
-              no-caps
-              label="Shortest path"
-              icon="route"
-              :disable="
-                store.busy ||
-                !vertices.some((v) => v.id === destination && v !== selected)
-              "
-              @click="expand(selected.id, true)"
+            <PropertyEditor
+              v-if="editor && editing && !selected.source"
+              :editor="editor"
+              :id="selected.id"
+              @close="editing = false"
+              @saved="saved"
             />
-          </div>
+          </GraphSelection>
         </template>
         <template v-else>
           <small>Result index</small>

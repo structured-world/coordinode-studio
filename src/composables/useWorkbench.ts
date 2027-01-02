@@ -77,11 +77,19 @@ export function useWorkbench(workspace: () => string | undefined) {
     tabs.value = tabs.value.filter((tab) => tab !== t);
     if (active.value === id) active.value = tabs.value.at(-1)!.id;
   }
-  function restore(run: Run) {
+  function restore(run: Run, row?: number) {
     const tab = open(run);
     const { store } = tab;
     store.items = project(run.rows);
-    store.lastRequest = { query: run.query, parameters: run.parameters };
+    if (row !== undefined && run.rows[row]) {
+      store.pathIds = project([run.rows[row]]).map((item) => item.id);
+      store.sourceRow = row + 1;
+    }
+    store.lastRequest = {
+      query: run.query,
+      parameters: run.parameters,
+      next: run.next,
+    };
     store.rows = run.rows;
     store.stats = run.stats;
     store.committed = run.committed;
